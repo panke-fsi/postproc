@@ -1,0 +1,45 @@
+# ---- 用户工程数据：一律不进仓（SPEC R1：cas/dat 只读，更不进版本库）----
+*.cas
+*.cas.gz
+*.cas.h5
+*.dat
+*.dat.gz
+*.dat.h5
+*.msh
+*.msh.h5
+*.wbpj
+*.rst
+*.cdb
+*_files/
+
+# ---- 流水线自己的运行产物 ----
+work/            # discovered.json / raw txt / 每步日志，满纸本机绝对路径
+work_archived*/
+output/          # report_YYYYMMDD_HHMM/：results.csv + PNG + report.html
+*.jou            # probe.jou / extract_*.jou 由 make_journal.py 生成
+*.trn
+*.log
+cleanup-fluent-*.bat
+fluent-*-error.log
+
+# 探路/探测的结论文件：满纸本机绝对路径与本机 zone 实测值，换机器重跑即可。
+DISCOVERY.md
+ENVIRONMENT.md
+
+# 结构侧输入是实验/仿真数据，不进仓；目录结构本身保留。
+structure_input/*
+!structure_input/README.txt
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
