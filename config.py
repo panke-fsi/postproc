@@ -224,6 +224,11 @@ V_TOL = 0.30              # ±30%
 MDOT_CONSISTENCY_LO = 0.5   # mdot / (u*rho*A) 比值下限
 MDOT_CONSISTENCY_HI = 2.0
 
+# 瓦斯继电器动作阈值 [m/s]，用于报告首页"离阈值多远"的换算。
+# 0.8 是常见的油流继电器整定值；**以你这台继电器的铭牌/规程为准**，
+# 不确定就按量级看，别把它当判决线写进论文。
+RELAY_THRESHOLD = 0.8
+
 # ---- 报告期望值 (SPEC §10 审计表) ----
 EXPECTED_PEAK_HZ = 4.3    # 预期低频主峰
 EXPECTED_BAND_HZ = (4.0, 5.0)

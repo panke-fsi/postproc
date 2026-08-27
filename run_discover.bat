@@ -18,6 +18,13 @@ echo   STEP 1/3  DISCOVER   (read-only, no Fluent, no solving)
 echo ==========================================================
 echo.
 
+echo.
+echo  NOTE  If you CLICK inside this window, Windows console "QuickEdit" mode
+echo        FREEZES the whole run until you press Enter or Esc. During the
+echo        overnight sweep that can stall it for hours without any sign.
+echo        Turn it off: right-click title bar - Properties - untick QuickEdit.
+echo        Or simply do not click inside this window while it runs.
+echo.
 rem ---- locate Python -------------------------------------------------------
 set "PY="
 python --version >nul 2>&1 && set "PY=python"

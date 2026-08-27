@@ -16,6 +16,13 @@ echo   STEP 2/3  PROBE   (reads 1 cas+dat, read-only, no solve)
 echo ==========================================================
 echo.
 
+echo.
+echo  NOTE  If you CLICK inside this window, Windows console "QuickEdit" mode
+echo        FREEZES the whole run until you press Enter or Esc. During the
+echo        overnight sweep that can stall it for hours without any sign.
+echo        Turn it off: right-click title bar - Properties - untick QuickEdit.
+echo        Or simply do not click inside this window while it runs.
+echo.
 set "PY="
 python --version >nul 2>&1 && set "PY=python"
 if not defined PY ( py -3 --version >nul 2>&1 && set "PY=py -3" )

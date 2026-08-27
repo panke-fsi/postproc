@@ -208,9 +208,13 @@ def cmd_reports(raw_dir, n):
         return _q(os.path.join(raw_dir, "%s_%05d.txt" % (qty, n)))
 
     L = []
-    # 带符号 x-velocity —— SPEC R2：禁止 velocity-magnitude
-    L.append("/report/surface-integrals/area-weighted-avg %s () x-velocity yes %s"
-             % (surf, out("u")))
+    # 带符号的**穿面**速度分量 —— SPEC R2：禁止 velocity-magnitude。
+    # 分量必须跟着 MONITOR_AXIS 走：平面法向是 y 时，穿过管子的是 y-velocity，
+    # 报 x-velocity 就成了面内的横向流动，数值接近零。
+    # 实测踩过：管子位置从 x=-1.2 改到 y=1.4 后这里仍写死 x-velocity，
+    # 报出 5e-4 m/s，而云图里管内实际有 0.2 m/s 量级 —— 差了两个数量级。
+    L.append("/report/surface-integrals/area-weighted-avg %s () %s-velocity yes %s"
+             % (surf, cfg.MONITOR_AXIS, out("u")))
     L.append("/report/surface-integrals/mass-flow-rate %s () yes %s"
              % (surf, out("mdot")))
     L.append("/report/surface-integrals/area-weighted-avg %s () pressure yes %s"
@@ -292,8 +296,8 @@ def build_probe():
         L += ["", "; ---- 油枕 / 油管 / 油箱 x 范围 -> 定 SIGN_CONVENTION (SPEC R2) ----"]
         for key, tag in (("conservator", "yz"), ("pipe", "yg"), ("tank", "yx")):
             for op in ("maximum", "minimum"):
-                L += ["/report/volume-integrals/%s %s () x-coordinate yes %s"
-                      % (op, cfg.zone(key),
+                L += ["/report/volume-integrals/%s %s () %s-coordinate yes %s"
+                      % (op, cfg.zone(key), cfg.MONITOR_AXIS,
                          _q(os.path.join(cfg.WORK_DIR,
                                          "probe_%s_x%s.txt" % (tag, op[:3]))))]
         L += cmd_mark("PROBE-EXTENTS")
@@ -319,12 +323,26 @@ def step_targets(n):
 
 
 def step_complete(n):
-    """该时刻是否已有**完整**数据（每个量都解析得出数值）。
+    """该时刻是否已有**完整且有效**的数据 —— 断点续跑据此判断。
 
-    空文件、半截文件、Fluent 崩在一半留下的残骸都算没完成 —— 断点续跑据此判断。
+    两道条件：
+      1. 每个量都解析得出数值（空文件、半截文件、崩在一半的残骸都不算）；
+      2. per_step 模式下，**监测面面积必须 > 0**。
+    第 2 条是实测踩出来的：监测面位置配错（或改了位置）时，iso-surface 切不到
+    任何东西，Fluent 照样规规矩矩写出一个 area=0 的报告文件 —— 文件在、能解析、
+    于是被当成"这步跑过了"永久缓存下来。面积为 0 意味着这个面上的流速/流量/压力
+    全都是无意义的 0，绝不能算完成。
     """
     from fluent_parse import parse_report
-    return all(parse_report(p) is not None for p in step_targets(n))
+    vals = {}
+    for path in step_targets(n):
+        v = parse_report(path)
+        if v is None:
+            return False
+        vals[os.path.basename(path).split("_")[0]] = v
+    if cfg.per_step_cas() and vals.get("area", 0) <= 0:
+        return False
+    return True
 
 
 def build_step(n):
@@ -634,20 +652,21 @@ def summarize():
         lo = P("probe_%s_xmin.txt" % tag)
         hi = P("probe_%s_xmax.txt" % tag)
         rng[tag] = (lo, hi)
-        A("- `%s` (%s): x ∈ [%s, %s]"
-          % (cfg.ZONES.get(key, "?"), key, _fmt(lo), _fmt(hi)))
+        A("- `%s` (%s): %s ∈ [%s, %s]"
+          % (cfg.ZONES.get(key, "?"), key, cfg.MONITOR_AXIS, _fmt(lo), _fmt(hi)))
     A("")
     yz, yx = rng.get("yz"), rng.get("yx")
     if yz and yx and None not in yz and None not in yx:
         yz_mid = 0.5 * (yz[0] + yz[1])
         yx_mid = 0.5 * (yx[0] + yx[1])
         sign = -1 if yz_mid < yx_mid else +1
-        A("**判定**：油枕中心 x=%.4g，油箱中心 x=%.4g → 「油箱→油枕」是 %s 方向"
-          % (yz_mid, yx_mid, "-x" if sign < 0 else "+x"))
+        ax = cfg.MONITOR_AXIS
+        A("**判定**：油枕中心 %s=%.4g，油箱中心 %s=%.4g → 「油箱→油枕」是 %s 方向"
+          % (ax, yz_mid, ax, yx_mid, ("-" if sign < 0 else "+") + ax))
         A("→ **SIGN_CONVENTION = %+d**（当前配置: %s）" % (sign, cfg.SIGN_CONVENTION))
         A("")
-        A("监测面 x=%g 是否落在油管内: %s"
-          % (cfg.MONITOR_VALUE,
+        A("监测面 %s=%g 是否落在油管内: %s"
+          % (cfg.MONITOR_AXIS, cfg.MONITOR_VALUE,
              "是" if rng["yg"][0] is not None
                      and rng["yg"][0] <= cfg.MONITOR_VALUE <= rng["yg"][1]
              else "**否 —— 必须修正 MONITOR_VALUE**"))
@@ -674,6 +693,40 @@ def summarize():
     path = os.path.join(cfg.HERE, "ENVIRONMENT.md")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines))
+
+    # 把**实测值**直接打到屏幕上并当场判定 —— 不必再去翻 ENVIRONMENT.md。
+    # 之前 run_probe.bat 末尾打的是写死的期望值，看着像结果其实不是，容易误判。
+    def _vd(val, target, tol, unit=""):
+        if val is None:
+            return "-", "没量到"
+        d = val / target - 1.0
+        return ("%.6g %s" % (val, unit)).strip(),                ("%+.1f%%  %s" % (d * 100, "OK" if abs(d) <= tol else "** 偏差过大 **"))
+
+    ax = cfg.MONITOR_AXIS
+    print("")
+    print("=" * 62)
+    print(" 实测锚点（这才是本次量到的值）")
+    print("=" * 62)
+    print("  监测面 %s=%g，限定 zone=%s"
+          % (ax, cfg.MONITOR_VALUE, cfg.ZONES.get(cfg.MONITOR_RESTRICT_ZONE)))
+    v, r = _vd(area, cfg.AREA_HALF, cfg.AREA_TOL, "m2")
+    print("  截面积   : %-20s vs 半截面 %.6g   %s" % (v, cfg.AREA_HALF, r))
+    for nm, val, nom in (("V_dy", v_dy, cfg.V_DY_NOMINAL),
+                         ("V_gy", v_gy, cfg.V_GY_NOMINAL)):
+        v, r = _vd(val, nom, cfg.V_TOL, "m3")
+        print("  %-8s : %-20s vs 预期   %.4g     %s" % (nm, v, nom, r))
+    lo, hi = P("probe_yg_xmin.txt"), P("probe_yg_xmax.txt")
+    if lo is not None and hi is not None:
+        print("  油管 %s 范围: [%.4g, %.4g]   监测面 %s=%g 落在管内: %s"
+              % (ax, lo, hi, ax, cfg.MONITOR_VALUE,
+                 "是" if lo <= cfg.MONITOR_VALUE <= hi else "** 否！位置不对 **"))
+    print("=" * 62)
+    if area and abs(area / cfg.AREA_HALF - 1) <= cfg.AREA_TOL:
+        print(" 截面积对得上 -> 可以跑 run_report.bat")
+    else:
+        print(" ** 截面积对不上，先别跑全量。检查 MONITOR_AXIS / MONITOR_VALUE **")
+    print("=" * 62)
+
     return path
 
 

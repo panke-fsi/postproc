@@ -6,7 +6,7 @@
     python report.py --raw <dir>    # 指定别的 raw 目录
 
 红线相关：
-  R2  管道流速一律用带符号 x-velocity，且乘 SIGN_CONVENTION 归一到"朝油枕为正"。
+  R2  管道流速一律用带符号的**穿面**速度分量（跟随 MONITOR_AXIS），且乘 SIGN_CONVENTION 归一到"朝油枕为正"。
       本文件里不存在 velocity-magnitude 作为流速指标的代码路径。
   R3  Q(t) 只从 d(V_dy+V_gy)/dt 得到，绝不从耦合壁面 flux 取。
   R5  SMOKE 模式下任一断言 FAIL -> 出报告后以非零码退出，阻止带病跑全量。
@@ -358,10 +358,10 @@ def smoke_assertions(audit_obj, rows, area):
     # 2 面平均 x-velocity 量级
     umax = float(np.max(np.abs(u)))
     if cfg.U_ABS_MIN <= umax <= cfg.U_ABS_MAX:
-        audit.add("max|面平均 x-velocity| [m/s]", "%.6g" % umax, "PASS",
+        audit.add("max|面平均 %s-velocity| [m/s]" % cfg.MONITOR_AXIS, "%.6g" % umax, "PASS",
                   "落在 [%g, %g]" % (cfg.U_ABS_MIN, cfg.U_ABS_MAX))
     else:
-        audit.add("max|面平均 x-velocity| [m/s]", "%.6g" % umax, "FAIL",
+        audit.add("max|面平均 %s-velocity| [m/s]" % cfg.MONITOR_AXIS, "%.6g" % umax, "FAIL",
                   "超出 [%g, %g]" % (cfg.U_ABS_MIN, cfg.U_ABS_MAX))
 
     # 3 绕组体积
@@ -638,8 +638,8 @@ def fig_velocity(rows, case_tag):
     m = [r["mdot_full"] for r in rows]
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
-    ax.plot(t, u, lw=1.4, color="#1f77b4", **_mk(len(t)), label=L("面平均 x-velocity (带符号)",
-                                                   "area-avg x-velocity (signed)"))
+    ax.plot(t, u, lw=1.4, color="#1f77b4", **_mk(len(t)), label=L("面平均 %s-velocity (带符号)" % cfg.MONITOR_AXIS,
+                                                   "area-avg %s-velocity (signed)" % cfg.MONITOR_AXIS))
     ax.axhline(0, color="0.6", lw=0.8)
     ax.set_xlabel(L("时间 [ms]", "time [ms]"))
     ax.set_ylabel(L("管道流速 [m/s]", "pipe velocity [m/s]"), color="#1f77b4")
@@ -856,18 +856,84 @@ img{width:100%;height:auto;border:1px solid #e3e5e8;border-radius:5px}
      max-height:220px;overflow:auto;white-space:pre-wrap}
 .stop{background:#c5221f;color:#fff;padding:12px 16px;border-radius:6px;
       font-weight:700;margin-bottom:18px}
+.concl{background:#fff;border:2px solid #1a73e8;border-radius:8px;
+      padding:18px 20px;margin-bottom:18px}
+.concl h2{margin:0 0 10px;font-size:17px;color:#1a73e8}
+.concl li{margin:6px 0;line-height:1.6}
+.concl .big{font-size:15px;font-weight:700}
+.concl .bad{color:#c5221f}
 .warnbar{background:#fef7e0;border:1px solid #f0c36d;color:#8a5a00;
       padding:11px 15px;border-radius:6px;margin-bottom:18px;font-size:13px}
 """
 
 
-def build_html(meta, audit, log, outdir):
+
+def conclusion_html(audit, rows, man, area):
+    """报告首页的"人话版结论"。
+
+    审计表回答的是"数据可不可信"，读起来像体检单；这一段回答的是
+    "仿真说明了什么"。两次被反馈"报告很迷糊"，所以把结论提到最前面，
+    审计表留在下面当依据。
+    """
+    L = ["<div class='concl'><h2>结论（先看这里）</h2><ul>"]
+    bad = audit.failed()
+
+    if bad:
+        L.append("<li class='big bad'>这份报告<u>不能用于论文</u> —— "
+                 "有 %d 项硬性检查没过：%s。<br>"
+                 "下面的数字在修好之前不要引用。</li>"
+                 % (len(bad), "；".join(b["name"] for b in bad)))
+    else:
+        L.append("<li class='big'>数据可信：%d 项硬性检查全部通过。</li>"
+                 % sum(1 for i in audit.items if i["blocking"]))
+
+    if rows:
+        u = np.array([r["u_avg_signed"] for r in rows])
+        t = np.array([r["t_ms"] for r in rows])
+        i = int(np.argmax(np.abs(u)))
+        pk = abs(float(u[i]))
+        thr = getattr(cfg, "RELAY_THRESHOLD", None)
+        extra = ""
+        if thr and pk > 0:
+            extra = ("，约为继电器阈值 %.2g m/s 的 <b>1/%.0f</b>"
+                     % (thr, thr / pk)) if pk < thr else                     ("，已达阈值 %.2g m/s 的 <b>%.1f 倍</b>" % (thr, pk / thr))
+        L.append("<li><b>继电器油管流速</b>：窗口内峰值 <b>%.3g m/s</b>"
+                 "（%.4g ms）%s。<br>"
+                 "<span style='color:#666'>注意这是<b>截面平均</b>流速 —— "
+                 "继电器判据用的就是这个口径；云图上某一点的读数会更高，"
+                 "层流管流轴线可达均值的 1.2~2 倍，两者都对。</span></li>"
+                 % (pk, t[i], extra))
+
+        # 是否还在增长：末段 1/4 的包络 vs 前面
+        if len(u) >= 20:
+            q = len(u) // 4
+            if np.max(np.abs(u[-q:])) > 1.15 * np.max(np.abs(u[q:2 * q])):
+                L.append("<li class='bad'>流速到窗口末端<b>仍在增长</b>，"
+                         "真实峰值可能在数据窗口之外 —— 下结论要谨慎。</li>")
+
+        p = np.array([r["p_avg"] for r in rows])
+        L.append("<li><b>管道压力</b>：去均值峰值 %.4g Pa（%.4g ms）。</li>"
+                 % (float(np.max(np.abs(p - p.mean()))),
+                    t[int(np.argmax(np.abs(p - p.mean())))]))
+
+    warns = audit.warnings()
+    if warns:
+        L.append("<li><b>还没关上的口子</b>（不拦路，但影响结论解读）："
+                 "%s。详见下方审计表。</li>"
+                 % "；".join(w["name"] for w in warns))
+
+    L.append("</ul></div>")
+    return "".join(L)
+
+
+def build_html(meta, audit, log, outdir, rows=None, man=None, area=None):
     parts = ["<!doctype html><html><head><meta charset='utf-8'>",
              "<title>%s</title><style>%s</style></head><body><div class='wrap'>"
              % (meta["title"], HTML_CSS)]
 
     parts.append("<h1>%s</h1>" % meta["title"])
     parts.append("<div class='sub'>%s</div>" % meta["subtitle"])
+    parts.append(conclusion_html(audit, rows or [], man or {}, area))
 
     if audit.failed():
         parts.append("<div class='stop'>STOP — %d 项 SMOKE 断言 FAIL，禁止据此跑全量 "
@@ -1036,7 +1102,7 @@ def main():
         ],
     }
 
-    html = build_html(meta, audit, log, outdir)
+    html = build_html(meta, audit, log, outdir, rows, man, area)
 
     print("results.csv : %s" % csv_path)
     print("report.html : %s" % html)

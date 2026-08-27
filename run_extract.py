@@ -55,10 +55,23 @@ def _fmt_dur(sec):
 
 
 def case_fingerprint():
-    """标识"这批 raw 数据属于哪个算例"。换工况时靠它识别。"""
+    """标识"这批 raw 数据是用什么口径、从哪个算例提出来的"。
+
+    **不能只记算例路径**。实测踩过：改了监测面位置（MONITOR_AXIS/VALUE）后重跑，
+    断点续跑认为旧数据"已完成"而跳过，结果一份报告里混了两套监测面定义的数据 ——
+    43 步用新位置（面积 0.00254）、108 步用旧位置（面积 0），审计到最后才发现。
+    所以凡是**会改变提取结果口径**的配置都要进指纹：监测面定义、zone 映射、
+    以及折算/符号约定。任何一项变了，旧数据就必须作废重跑。
+    """
     return {"case_dir": cfg.CASE_DIR,
             "cas_template": cfg.CAS_TEMPLATE,
-            "dat_template": cfg.DAT_TEMPLATE}
+            "dat_template": cfg.DAT_TEMPLATE,
+            "monitor_axis": cfg.MONITOR_AXIS,
+            "monitor_value": cfg.MONITOR_VALUE,
+            "monitor_zone": cfg.MONITOR_RESTRICT_ZONE,
+            "zones": dict(sorted(cfg.ZONES.items())),
+            "mass_scale": cfg.MASS_SCALE,
+            "sign": cfg.SIGN_CONVENTION}
 
 
 def guard_case_identity(raw_dir):
@@ -90,10 +103,12 @@ def guard_case_identity(raw_dir):
         arch = os.path.join(cfg.WORK_DIR, "raw_archived_%s" % stamp)
         shutil.move(raw_dir, arch)
         os.makedirs(raw_dir, exist_ok=True)
+        diff = [k for k in cur if (old or {}).get(k) != cur[k]] if old else ["（无标识）"]
         print("!" * 66)
-        print("检测到 work/raw 里的数据属于**另一个算例**：")
-        print("   原来: %s" % ((old or {}).get("case_dir") or "（无标识，可能是旧版本留下的）"))
-        print("   现在: %s" % cur["case_dir"])
+        print("检测到 work/raw 里的数据**口径已变**，不能接着用：")
+        print("   变了的项: %s" % ", ".join(diff))
+        print("   原来 case: %s" % ((old or {}).get("case_dir") or "（无标识，可能是旧版本留下的）"))
+        print("   现在 case: %s" % cur["case_dir"])
         print("已把旧数据整个归档到: %s" % arch)
         print("（没有删除，需要的话可以取回；本次从空目录重新开始）")
         print("!" * 66)
@@ -253,6 +268,33 @@ def main():
             durations.append(dur)
             consec = 0
             print("      OK   用时 %s" % _fmt_dur(dur))
+            # 第一步成功后立刻验监测面 —— 别等跑完几小时才在报告里发现面是空的。
+            # 实测教训：监测面位置配错时，iso-surface 切不到东西、面积为 0，
+            # Fluent 照常写文件、每一步都"成功"，4.5 小时后报告才 FAIL。
+            if len(durations) == 1:
+                a = parse_report(os.path.join(
+                    cfg.WORK_DIR, mj.RAW_DIRNAME, "area_%05d.txt" % n))                     if cfg.per_step_cas() else                     parse_report(os.path.join(cfg.WORK_DIR, "extract_area.txt"))
+                bad = None
+                if not a:
+                    bad = ("监测面面积 = 0（或没量到）—— %s=%g 这个位置切不到 zone '%s'"
+                           % (cfg.MONITOR_AXIS, cfg.MONITOR_VALUE,
+                              cfg.ZONES.get(cfg.MONITOR_RESTRICT_ZONE)))
+                elif not (min(abs(a / cfg.AREA_HALF - 1), abs(a / cfg.AREA_FULL - 1))
+                          <= cfg.AREA_CONTAM_TOL):
+                    bad = ("监测面面积 %.6g m² 与半截面 %.4g / 整截面 %.4g 都差太远"
+                           % (a, cfg.AREA_HALF, cfg.AREA_FULL))
+                if bad:
+                    print("")
+                    print("=" * 66)
+                    print("STOP: 第一步就发现监测面不对，立即中止（不浪费后面几小时）")
+                    print("  %s" % bad)
+                    print("")
+                    print("  怎么定位置：跑 run_probe.bat，看 ENVIRONMENT.md 第 5 节")
+                    print("  里油管 zone 的坐标范围，把 MONITOR_AXIS / MONITOR_VALUE")
+                    print("  改成能穿过管子中段的那个坐标，再重跑。")
+                    print("  （改完监测面位置后旧数据会自动作废重跑，不用手工清）")
+                    print("=" * 66)
+                    return 1
         else:
             failed.append(n)
             consec += 1
